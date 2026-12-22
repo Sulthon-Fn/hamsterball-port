@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(hamsterball_port
-    VERSION 0.1.0
+    VERSION 0.2.0
     DESCRIPTION "Hamsterball Native Cross-Platform Port (C++20 + SDL3 + OpenGL ES 3.0)"
     LANGUAGES C CXX
 )
@@ -17,12 +17,12 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # ------------------------------------------------------------------------------
 # Build Options
 # ------------------------------------------------------------------------------
-option(HAMSTERBALL_BUILD_CLI_TOOLS "Build headless CLI tools (meshworld_inspect)" ON)
+option(HAMSTERBALL_BUILD_CLI_TOOLS "Build headless CLI tools (meshworld_inspect, mesh_inspect)" ON)
 option(HAMSTERBALL_BUILD_TESTS     "Build unit tests (CTest)" ON)
 option(HAMSTERBALL_ENABLE_SDL3     "Enable SDL3 + OpenGL ES 3.0 runtime targets" OFF)
 
 # ------------------------------------------------------------------------------
-# Optional SDL3 Integration via FetchContent (Ready for M1+ GUI / Android NDK)
+# Optional SDL3 Integration via FetchContent (Desktop GUI / Offscreen & Android NDK)
 # ------------------------------------------------------------------------------
 if(HAMSTERBALL_ENABLE_SDL3 OR ANDROID)
     include(FetchContent)
@@ -51,7 +51,8 @@ if(HAMSTERBALL_ENABLE_SDL3 OR ANDROID)
 endif()
 
 # ------------------------------------------------------------------------------
-# Core Library (Pure C++20, headless, no X11/Wayland/Win32/DirectX/BASS)
+# Core Library (Pure C++20: parsers, math, physics, input mapper, follow camera)
+# Compiles cleanly headless AND with SDL3/Android NDK.
 # ------------------------------------------------------------------------------
 add_library(hamsterball_core STATIC
     src/core/BinaryReader.hpp
@@ -61,6 +62,16 @@ add_library(hamsterball_core STATIC
     src/core/MeshLoader.cpp
     src/core/ObjExporter.hpp
     src/core/ObjExporter.cpp
+    src/math/MathTypes.hpp
+    src/physics/CollisionWorld.hpp
+    src/physics/CollisionWorld.cpp
+    src/physics/BallPhysics.hpp
+    src/physics/BallPhysics.cpp
+    src/input/InputMapper.hpp
+    src/input/InputMapper.cpp
+    src/camera/FollowCamera.hpp
+    src/camera/FollowCamera.cpp
+    src/camera/FreeCamera.hpp
 )
 
 target_include_directories(hamsterball_core
@@ -92,6 +103,47 @@ endfunction()
 hamsterball_apply_warnings(hamsterball_core)
 
 # ------------------------------------------------------------------------------
+# OpenGL ES 3.0 Renderer & Interactive / Offscreen Runtime (SDL3 + GLES 3.0)
+# ------------------------------------------------------------------------------
+if(HAMSTERBALL_ENABLE_SDL3 OR ANDROID)
+    add_library(hamsterball_render STATIC
+        src/render/GlApi.hpp
+        src/render/GlApi.cpp
+        src/render/TextureCache.hpp
+        src/render/TextureCache.cpp
+        src/render/SceneRenderer.hpp
+        src/render/SceneRenderer.cpp
+    )
+    target_link_libraries(hamsterball_render PUBLIC hamsterball_core SDL3::SDL3)
+    hamsterball_apply_warnings(hamsterball_render)
+
+    find_package(PNG QUIET)
+    if(PNG_FOUND)
+        target_link_libraries(hamsterball_render PRIVATE PNG::PNG)
+        target_compile_definitions(hamsterball_render PRIVATE HAMSTERBALL_HAS_LIBPNG=1)
+    endif()
+
+    if(ANDROID)
+        add_library(main SHARED src/main.cpp)
+        target_link_libraries(main
+            PRIVATE
+                hamsterball_render
+                SDL3::SDL3
+                GLESv3
+                EGL
+                android
+                log
+        )
+        target_compile_definitions(main PRIVATE HAMSTERBALL_PLATFORM_ANDROID=1)
+        hamsterball_apply_warnings(main)
+    else()
+        add_executable(hamsterball_viewer src/main.cpp)
+        target_link_libraries(hamsterball_viewer PRIVATE hamsterball_render SDL3::SDL3)
+        hamsterball_apply_warnings(hamsterball_viewer)
+    endif()
+endif()
+
+# ------------------------------------------------------------------------------
 # Headless CLI Tools: meshworld_inspect & mesh_inspect
 # ------------------------------------------------------------------------------
 if(HAMSTERBALL_BUILD_CLI_TOOLS AND NOT ANDROID)
@@ -109,7 +161,7 @@ if(HAMSTERBALL_BUILD_CLI_TOOLS AND NOT ANDROID)
 endif()
 
 # ------------------------------------------------------------------------------
-# Unit Tests (CTest + Synthetic .MESHWORLD & .MESH Binary Generators)
+# Unit Tests (CTest: .MESHWORLD, .MESH, & M2 Physics/Collision/Input/Camera)
 # ------------------------------------------------------------------------------
 if(HAMSTERBALL_BUILD_TESTS AND NOT ANDROID)
     enable_testing()
@@ -127,25 +179,18 @@ if(HAMSTERBALL_BUILD_TESTS AND NOT ANDROID)
     target_link_libraries(test_mesh PRIVATE hamsterball_core)
     hamsterball_apply_warnings(test_mesh)
     add_test(NAME mesh_unit_tests COMMAND test_mesh)
-endif()
 
-# ------------------------------------------------------------------------------
-# Android NDK Shared Library Placeholder (Activated when GUI src/main.cpp exists)
-# ------------------------------------------------------------------------------
-if(ANDROID AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp")
-    add_library(main SHARED
-        src/main.cpp
+    add_executable(test_physics_m2
+        tests/test_physics_m2.cpp
     )
-
-    target_link_libraries(main
+    target_link_libraries(test_physics_m2 PRIVATE hamsterball_core)
+    hamsterball_apply_warnings(test_physics_m2)
+    set(HAMSTERBALL_CASCADE_DEFAULT
+        "${CMAKE_CURRENT_SOURCE_DIR}/../originals/installed/extracted/Levels/LevelCascade.MESHWORLD"
+    )
+    target_compile_definitions(test_physics_m2
         PRIVATE
-            hamsterball_core
-            SDL3::SDL3
-            GLESv3
-            EGL
-            android
-            log
+            HAMSTERBALL_LEVEL_CASCADE_PATH="${HAMSTERBALL_CASCADE_DEFAULT}"
     )
-
-    target_compile_definitions(main PRIVATE HAMSTERBALL_PLATFORM_ANDROID=1)
+    add_test(NAME physics_unit_tests COMMAND test_physics_m2)
 endif()
