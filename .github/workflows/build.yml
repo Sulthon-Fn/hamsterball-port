@@ -1,0 +1,124 @@
+name: Build & Test (Desktop + Android ARM64)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop-test:
+    name: Desktop Build & CTest (Linux x64)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build & SDL3 dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            ninja-build \
+            pkg-config \
+            libpng-dev \
+            libegl-dev \
+            libgles-dev \
+            libx11-dev \
+            libxext-dev \
+            libxrandr-dev \
+            libxcursor-dev \
+            libxfixes-dev \
+            libxi-dev \
+            libxss-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libdrm-dev \
+            libgbm-dev \
+            libdbus-1-dev \
+            libudev-dev
+
+      - name: Run headless ASan/UBSan build & CTest
+        run: |
+          cmake -S . -B build/asan -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build build/asan
+          ctest --test-dir build/asan --output-on-failure
+
+      - name: Configure & build Desktop (SDL3 + OpenGL ES 3.0)
+        run: |
+          cmake -S . -B build/desktop -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DHAMSTERBALL_ENABLE_SDL3=ON
+          cmake --build build/desktop
+
+      - name: Run Desktop CTest suite
+        run: ctest --test-dir build/desktop --output-on-failure
+
+  android-apk:
+    name: Android APK (arm64-v8a Debug)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK platform, build-tools, CMake, and NDK
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "cmake;3.22.1" \
+            "ndk;27.2.12479018"
+          echo "ANDROID_NDK_VERSION=27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Prepare pinned SDL3 source tree (synced with CMakeLists.txt)
+        run: |
+          SDL3_TAG=$(sed -nE 's/.*set\([[:space:]]*HAMSTERBALL_SDL3_TAG[[:space:]]+"([^"]+)".*/\1/p' CMakeLists.txt | head -n1)
+          if [ -z "$SDL3_TAG" ]; then
+            echo "Failed to parse HAMSTERBALL_SDL3_TAG from CMakeLists.txt"
+            exit 1
+          fi
+          echo "Cloning SDL3 tag: $SDL3_TAG"
+          git clone --depth 1 --branch "$SDL3_TAG" https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/sdl3-src"
+          echo "SDL3_SOURCE_DIR=$RUNNER_TEMP/sdl3-src" >> "$GITHUB_ENV"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Android Debug APK (arm64-v8a)
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Verify APK native libraries (arm64-v8a)
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          ls -lh "$APK"
+          unzip -l "$APK" | grep -E "lib/arm64-v8a/lib(SDL3|main)\.so"
+
+      - name: Upload ARM64 Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hamsterball-port-arm64-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

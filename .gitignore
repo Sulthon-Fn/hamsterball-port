@@ -1,3 +1,14 @@
 assets/
 build/
 originals/
+android/.gradle/
+android/app/build/
+android/app/.cxx/
+android/local.properties
+.gradle/
+.cxx/
+local.properties
+*.apk
+*.aab
+
+

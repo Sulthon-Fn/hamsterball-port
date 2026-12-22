@@ -12,6 +12,7 @@ project(hamsterball_port
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # ------------------------------------------------------------------------------
@@ -20,6 +21,9 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(HAMSTERBALL_BUILD_CLI_TOOLS "Build headless CLI tools (meshworld_inspect, mesh_inspect)" ON)
 option(HAMSTERBALL_BUILD_TESTS     "Build unit tests (CTest)" ON)
 option(HAMSTERBALL_ENABLE_SDL3     "Enable SDL3 + OpenGL ES 3.0 runtime targets" OFF)
+
+# Single source of truth for SDL3 version (parsed by android/app/build.gradle.kts)
+set(HAMSTERBALL_SDL3_TAG "release-3.2.30" CACHE STRING "Pinned SDL3 git tag (shared with Android Gradle)")
 
 # ------------------------------------------------------------------------------
 # Optional SDL3 Integration via FetchContent (Desktop GUI / Offscreen & Android NDK)
@@ -35,6 +39,7 @@ if(HAMSTERBALL_ENABLE_SDL3 OR ANDROID)
     if(ANDROID)
         set(SDL_SHARED ON CACHE BOOL "" FORCE)
         set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+        set(SDL_ANDROID_JAR OFF CACHE BOOL "" FORCE)
     else()
         set(SDL_SHARED OFF CACHE BOOL "" FORCE)
         set(SDL_STATIC ON CACHE BOOL "" FORCE)
@@ -43,7 +48,7 @@ if(HAMSTERBALL_ENABLE_SDL3 OR ANDROID)
     FetchContent_Declare(
         SDL3
         GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
-        GIT_TAG        release-3.2.30
+        GIT_TAG        ${HAMSTERBALL_SDL3_TAG}
         GIT_SHALLOW    TRUE
         GIT_PROGRESS   TRUE
     )
@@ -117,10 +122,12 @@ if(HAMSTERBALL_ENABLE_SDL3 OR ANDROID)
     target_link_libraries(hamsterball_render PUBLIC hamsterball_core SDL3::SDL3)
     hamsterball_apply_warnings(hamsterball_render)
 
-    find_package(PNG QUIET)
-    if(PNG_FOUND)
-        target_link_libraries(hamsterball_render PRIVATE PNG::PNG)
-        target_compile_definitions(hamsterball_render PRIVATE HAMSTERBALL_HAS_LIBPNG=1)
+    if(NOT ANDROID)
+        find_package(PNG QUIET)
+        if(PNG_FOUND)
+            target_link_libraries(hamsterball_render PRIVATE PNG::PNG)
+            target_compile_definitions(hamsterball_render PRIVATE HAMSTERBALL_HAS_LIBPNG=1)
+        endif()
     endif()
 
     if(ANDROID)
@@ -186,7 +193,7 @@ if(HAMSTERBALL_BUILD_TESTS AND NOT ANDROID)
     target_link_libraries(test_physics_m2 PRIVATE hamsterball_core)
     hamsterball_apply_warnings(test_physics_m2)
     set(HAMSTERBALL_CASCADE_DEFAULT
-        "${CMAKE_CURRENT_SOURCE_DIR}/../originals/installed/extracted/Levels/LevelCascade.MESHWORLD"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/Levels/LevelCascade.MESHWORLD"
     )
     target_compile_definitions(test_physics_m2
         PRIVATE

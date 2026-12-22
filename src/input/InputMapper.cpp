@@ -3,6 +3,10 @@
 #include <algorithm>
 #include <cmath>
 
+#if defined(HAMSTERBALL_HAS_SDL3)
+#include <SDL3/SDL_mouse.h>
+#endif
+
 namespace hb::input {
 
 InputMapper::InputMapper(const InputConfig& cfg) : config_(cfg) {}
@@ -14,6 +18,7 @@ void InputMapper::begin_tick() {
     touch_dy_ = 0.0f;
     pause_edge_ = false;
     respawn_edge_ = false;
+    camera_toggle_edge_ = false;
 }
 
 void InputMapper::reset_all() {
@@ -26,6 +31,11 @@ void InputMapper::reset_all() {
     pad_y_ = 0.0f;
     touch_active_ = false;
     active_finger_ = -1;
+    for (auto& f : fingers_) {
+        f = TrackedFinger{};
+    }
+    gesture_max_fingers_ = 0;
+    gesture_any_drag_ = false;
 }
 
 void InputMapper::set_keyboard_directions(bool up, bool down, bool left, bool right) {
@@ -45,8 +55,56 @@ void InputMapper::feed_gamepad_axes(float raw_x_norm, float raw_y_norm) {
     pad_y_ = std::clamp(raw_y_norm, -1.0f, 1.0f);
 }
 
+bool InputMapper::is_touch_control_finger(int64_t finger_id) const {
+    for (const auto& f : fingers_) {
+        if (f.active && f.id == finger_id) {
+            return f.zone != TouchZone::Trackpad;
+        }
+    }
+    return false;
+}
+
 void InputMapper::feed_touch_down(int64_t finger_id, float norm_x, float norm_y) {
-    if (!touch_active_) {
+    TouchZone zone = TouchZone::Trackpad;
+    if (norm_x <= 0.16f && norm_y <= 0.16f) {
+        zone = TouchZone::ResetCorner;
+    } else if (norm_x >= 0.84f && norm_y <= 0.16f) {
+        zone = TouchZone::CameraCorner;
+    }
+
+    TrackedFinger* slot = nullptr;
+    for (auto& f : fingers_) {
+        if (f.active && f.id == finger_id) {
+            slot = &f;
+            break;
+        }
+    }
+    if (slot == nullptr) {
+        for (auto& f : fingers_) {
+            if (!f.active) {
+                slot = &f;
+                break;
+            }
+        }
+    }
+    if (slot != nullptr) {
+        slot->active = true;
+        slot->id = finger_id;
+        slot->start_x = norm_x;
+        slot->start_y = norm_y;
+        slot->max_travel = 0.0f;
+        slot->zone = zone;
+    }
+
+    int active_count = 0;
+    for (const auto& f : fingers_) {
+        if (f.active) {
+            ++active_count;
+        }
+    }
+    gesture_max_fingers_ = std::max(gesture_max_fingers_, active_count);
+
+    if (zone == TouchZone::Trackpad && !touch_active_) {
         touch_active_ = true;
         active_finger_ = finger_id;
         touch_anchor_x_ = norm_x;
@@ -61,8 +119,42 @@ void InputMapper::feed_touch_motion(int64_t finger_id,
                                     float norm_y,
                                     float dx_norm,
                                     float dy_norm) {
-    if (!touch_active_) {
+    TrackedFinger* slot = nullptr;
+    for (auto& f : fingers_) {
+        if (f.active && f.id == finger_id) {
+            slot = &f;
+            break;
+        }
+    }
+
+    if (slot == nullptr) {
         feed_touch_down(finger_id, norm_x, norm_y);
+        for (auto& f : fingers_) {
+            if (f.active && f.id == finger_id) {
+                slot = &f;
+                break;
+            }
+        }
+    }
+
+    if (slot != nullptr) {
+        const float travel = std::hypot(norm_x - slot->start_x, norm_y - slot->start_y);
+        slot->max_travel = std::max(slot->max_travel, travel);
+        if (slot->max_travel > 0.035f) {
+            gesture_any_drag_ = true;
+        }
+        if (slot->zone != TouchZone::Trackpad) {
+            return;
+        }
+    }
+
+    if (!touch_active_) {
+        touch_active_ = true;
+        active_finger_ = finger_id;
+        touch_anchor_x_ = norm_x;
+        touch_anchor_y_ = norm_y;
+        touch_cur_x_ = norm_x;
+        touch_cur_y_ = norm_y;
     }
     if (finger_id != active_finger_) {
         return;
@@ -74,11 +166,64 @@ void InputMapper::feed_touch_motion(int64_t finger_id,
 }
 
 void InputMapper::feed_touch_up(int64_t finger_id) {
+    for (auto& f : fingers_) {
+        if (f.active && f.id == finger_id) {
+            if (f.zone == TouchZone::ResetCorner && f.max_travel < 0.05f) {
+                respawn_edge_ = true;
+            } else if (f.zone == TouchZone::CameraCorner && f.max_travel < 0.05f) {
+                camera_toggle_edge_ = true;
+            }
+            f = TrackedFinger{};
+            break;
+        }
+    }
+
     if (touch_active_ && finger_id == active_finger_) {
         touch_active_ = false;
         active_finger_ = -1;
         touch_dx_ = 0.0f;
         touch_dy_ = 0.0f;
+    }
+
+    int remaining = 0;
+    for (const auto& f : fingers_) {
+        if (f.active) {
+            ++remaining;
+        }
+    }
+    if (remaining == 0) {
+        if (gesture_max_fingers_ == 2 && !gesture_any_drag_) {
+            respawn_edge_ = true;
+        }
+        gesture_max_fingers_ = 0;
+        gesture_any_drag_ = false;
+    }
+}
+
+void InputMapper::feed_touch_cancel(int64_t finger_id) {
+    for (auto& f : fingers_) {
+        if (f.active && f.id == finger_id) {
+            f = TrackedFinger{};
+            break;
+        }
+    }
+
+    if (touch_active_ && finger_id == active_finger_) {
+        touch_active_ = false;
+        active_finger_ = -1;
+        touch_dx_ = 0.0f;
+        touch_dy_ = 0.0f;
+    }
+
+    int remaining = 0;
+    for (const auto& f : fingers_) {
+        if (f.active) {
+            ++remaining;
+        }
+    }
+    if (remaining == 0) {
+        gesture_max_fingers_ = 0;
+        gesture_any_drag_ = false;
     }
 }
 
@@ -122,6 +267,9 @@ bool InputMapper::process_sdl_event(const SDL_Event& ev, bool mouse_captured) {
         }
 
         case SDL_EVENT_MOUSE_MOTION:
+            if (ev.motion.which == SDL_TOUCH_MOUSEID) {
+                return false;
+            }
             if (mouse_captured) {
                 feed_mouse_delta(ev.motion.xrel, ev.motion.yrel);
                 return true;
@@ -138,8 +286,11 @@ bool InputMapper::process_sdl_event(const SDL_Event& ev, bool mouse_captured) {
             return true;
 
         case SDL_EVENT_FINGER_UP:
-        case SDL_EVENT_FINGER_CANCELED:
             feed_touch_up(static_cast<int64_t>(ev.tfinger.fingerID));
+            return true;
+
+        case SDL_EVENT_FINGER_CANCELED:
+            feed_touch_cancel(static_cast<int64_t>(ev.tfinger.fingerID));
             return true;
 
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
@@ -149,6 +300,10 @@ bool InputMapper::process_sdl_event(const SDL_Event& ev, bool mouse_captured) {
             }
             if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
                 respawn_edge_ = true;
+                return true;
+            }
+            if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH) {
+                camera_toggle_edge_ = true;
                 return true;
             }
             return false;
@@ -193,6 +348,7 @@ InputState2D InputMapper::sample() const {
     InputState2D best;
     best.pause_pressed = pause_edge_;
     best.respawn_pressed = respawn_edge_;
+    best.camera_toggle_pressed = camera_toggle_edge_;
 
     auto consider = [&](float mx, float my, float strength, float scale, InputSourceKind src) {
         if (strength <= 0.0f) {

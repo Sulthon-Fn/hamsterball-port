@@ -8,6 +8,7 @@
 #include "render/SceneRenderer.hpp"
 
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
 
 #include <algorithm>
 #include <cctype>
@@ -49,7 +50,7 @@ std::string resolve_file_ci(const std::string& dir, const std::string& filename)
     namespace fs = std::filesystem;
     std::error_code ec;
     const fs::path direct = fs::path(dir) / filename;
-    if (fs::exists(direct, ec)) {
+    if (fs::exists(direct, ec) && fs::is_regular_file(direct, ec)) {
         return direct.string();
     }
     const std::string target = to_lower_str(filename);
@@ -64,9 +65,86 @@ std::string resolve_file_ci(const std::string& dir, const std::string& filename)
     return direct.string();
 }
 
+std::string resolve_dir_ci(const std::string& base_dir, const std::string& subdir_name) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path direct = fs::path(base_dir) / subdir_name;
+    if (fs::exists(direct, ec) && fs::is_directory(direct, ec)) {
+        return direct.string();
+    }
+    const std::string target = to_lower_str(subdir_name);
+    if (fs::exists(base_dir, ec) && fs::is_directory(base_dir, ec)) {
+        for (const auto& entry : fs::directory_iterator(base_dir, ec)) {
+            if (entry.is_directory(ec) &&
+                to_lower_str(entry.path().filename().string()) == target) {
+                return entry.path().string();
+            }
+        }
+    }
+    return direct.string();
+}
+
+bool auto_discover_assets(AppOptions& opts, std::string& expected_path_out) {
+    namespace fs = std::filesystem;
+    std::vector<fs::path> candidate_roots;
+
+    char* pref_raw = SDL_GetPrefPath("SulthonFn", "HamsterballPort");
+    if (pref_raw != nullptr) {
+        const fs::path pref_path(pref_raw);
+        SDL_free(pref_raw);
+        candidate_roots.push_back(pref_path / "assets");
+        candidate_roots.push_back(pref_path);
+        expected_path_out = (pref_path / "assets" / "Levels" / "LevelCascade.MESHWORLD").string();
+    } else {
+        expected_path_out = "assets/Levels/LevelCascade.MESHWORLD";
+    }
+
+#if !defined(HAMSTERBALL_PLATFORM_ANDROID)
+    candidate_roots.emplace_back("assets");
+    candidate_roots.emplace_back("../hamsterball-re/originals/installed/extracted");
+    candidate_roots.emplace_back("originals/installed/extracted");
+#endif
+
+    std::error_code ec;
+    for (const fs::path& root : candidate_roots) {
+        if (!fs::exists(root, ec) || !fs::is_directory(root, ec)) {
+            continue;
+        }
+        const std::string levels_dir = resolve_dir_ci(root.string(), "Levels");
+        if (!fs::exists(levels_dir, ec) || !fs::is_directory(levels_dir, ec)) {
+            continue;
+        }
+        const std::string level_file = resolve_file_ci(levels_dir, "LevelCascade.MESHWORLD");
+        if (!fs::exists(level_file, ec) || !fs::is_regular_file(level_file, ec)) {
+            continue;
+        }
+
+        opts.level_path = level_file;
+        if (opts.textures_dir.empty()) {
+            opts.textures_dir = resolve_dir_ci(root.string(), "Textures");
+        }
+        if (opts.meshes_dir.empty()) {
+            opts.meshes_dir = resolve_dir_ci(root.string(), "Meshes");
+        }
+        return true;
+    }
+
+    return false;
+}
+
+void log_error(const std::string& msg) {
+    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", msg.c_str());
+    std::cerr << "[Error] " << msg << "\n";
+}
+
+void log_warn(const std::string& msg) {
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "%s", msg.c_str());
+    std::cerr << "[Warn] " << msg << "\n";
+}
+
 void print_usage(const char* argv0) {
     std::cout << "Usage: " << argv0 << " [options]\n"
-              << "  --level <path.MESHWORLD>   Level file to load\n"
+              << "  --level <path.MESHWORLD>   Level file to load (auto-discovered if omitted)\n"
               << "  --textures <dir>           Textures directory (.jpg/.png/.bmp)\n"
               << "  --meshes <dir>             Meshes directory (Sphere.MESH, Hamster-*.MESH)\n"
               << "  --camera <follow|free>     Initial camera mode (default: follow)\n"
@@ -138,7 +216,7 @@ bool parse_args(int argc, char** argv, AppOptions& opts) {
             std::exit(0);
         }
     }
-    return !opts.level_path.empty();
+    return true;
 }
 
 }  // namespace
@@ -150,15 +228,38 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // 1. Load .MESHWORLD level
-    const auto world_res = hb::core::MeshWorldLoader::load_from_file(opts.level_path);
-    if (!world_res.ok) {
-        std::cerr << "[Error] Failed to load level '" << opts.level_path << "': "
-                  << world_res.error << "\n";
+#if defined(HAMSTERBALL_PLATFORM_ANDROID)
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+#endif
+
+    // 1. Initialize SDL3 early so SDL_GetPrefPath() is available for asset auto-discovery
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+        log_error(std::string("SDL_Init failed: ") + SDL_GetError());
         return 1;
     }
 
-    // 2. Build physics CollisionWorld & spawn ball at START1-1
+    if (opts.level_path.empty()) {
+        std::string expected_path;
+        if (!auto_discover_assets(opts, expected_path)) {
+            log_error("Could not auto-discover assets. Expected level at '" + expected_path + "'.");
+            SDL_Quit();
+            return 1;
+        }
+        SDL_Log("[Assets] Auto-discovered level='%s' textures='%s' meshes='%s'",
+                opts.level_path.c_str(), opts.textures_dir.c_str(), opts.meshes_dir.c_str());
+    }
+
+    // 2. Load .MESHWORLD level
+    const auto world_res = hb::core::MeshWorldLoader::load_from_file(opts.level_path);
+    if (!world_res.ok) {
+        log_error("Failed to load level '" + opts.level_path + "': " + world_res.error);
+        SDL_Quit();
+        return 1;
+    }
+
+    // 3. Build physics CollisionWorld & spawn ball at START1-1
     hb::physics::CollisionWorld collision_world;
     collision_world.build_from_meshworld(world_res.world);
 
@@ -167,7 +268,7 @@ int main(int argc, char** argv) {
     const hb::math::Vec3 spawn_pos = spawn_opt.value_or(hb::math::Vec3{0.0f, 50.0f, 0.0f});
     hb::physics::BallPhysics::reset(ball, spawn_pos);
 
-    // 3. Configure FollowCamera & FreeCamera
+    // 4. Configure FollowCamera & FreeCamera
     hb::camera::FollowCamera follow_cam;
     follow_cam.configure_for_world(world_res.world, opts.level_path);
     if (opts.override_orbit_angle || opts.override_orbit_dist) {
@@ -180,12 +281,7 @@ int main(int argc, char** argv) {
     hb::camera::FreeCamera free_cam;
     free_cam.look_at(follow_cam.eye(), follow_cam.target());
 
-    // 4. Initialize SDL3 + OpenGL ES 3.0 context
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
-        std::cerr << "[Error] SDL_Init failed: " << SDL_GetError() << "\n";
-        return 1;
-    }
-
+    // 5. Create OpenGL ES 3.0 window & context
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
@@ -193,20 +289,28 @@ int main(int argc, char** argv) {
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
 
     const bool offscreen_mode = !opts.screenshot_path.empty();
+#if defined(HAMSTERBALL_PLATFORM_ANDROID)
+    const SDL_WindowFlags win_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN;
+    SDL_Window* window = SDL_CreateWindow("Hamsterball Port", 0, 0, win_flags);
+#else
     const SDL_WindowFlags win_flags =
         SDL_WINDOW_OPENGL | (offscreen_mode ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE);
-
     SDL_Window* window = SDL_CreateWindow("Hamsterball Native Port (M2)",
                                           opts.width, opts.height, win_flags);
+#endif
     if (window == nullptr) {
-        std::cerr << "[Error] SDL_CreateWindow failed: " << SDL_GetError() << "\n";
+        log_error(std::string("SDL_CreateWindow failed: ") + SDL_GetError());
         SDL_Quit();
         return 1;
     }
 
+#if defined(HAMSTERBALL_PLATFORM_ANDROID)
+    SDL_SetWindowFullscreen(window, true);
+#endif
+
     SDL_GLContext gl_ctx = SDL_GL_CreateContext(window);
     if (gl_ctx == nullptr) {
-        std::cerr << "[Error] SDL_GL_CreateContext (GLES 3.0) failed: " << SDL_GetError() << "\n";
+        log_error(std::string("SDL_GL_CreateContext (GLES 3.0) failed: ") + SDL_GetError());
         SDL_DestroyWindow(window);
         SDL_Quit();
         return 1;
@@ -214,18 +318,18 @@ int main(int argc, char** argv) {
     SDL_GL_MakeCurrent(window, gl_ctx);
     SDL_GL_SetSwapInterval(offscreen_mode ? 0 : 1);
 
-    // 5. Initialize SceneRenderer & upload level + Sphere.MESH + Hamster-*.MESH
+    // 6. Initialize SceneRenderer & upload level + Sphere.MESH + Hamster-*.MESH
     hb::render::SceneRenderer renderer;
     std::string err;
     if (!renderer.init(opts.textures_dir, err)) {
-        std::cerr << "[Error] SceneRenderer::init failed: " << err << "\n";
+        log_error("SceneRenderer::init failed: " + err);
         SDL_GL_DestroyContext(gl_ctx);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return 1;
     }
     if (!renderer.upload_world(world_res.world, err)) {
-        std::cerr << "[Error] SceneRenderer::upload_world failed: " << err << "\n";
+        log_error("SceneRenderer::upload_world failed: " + err);
         renderer.shutdown();
         SDL_GL_DestroyContext(gl_ctx);
         SDL_DestroyWindow(window);
@@ -244,12 +348,12 @@ int main(int argc, char** argv) {
         const std::string path = resolve_file_ci(opts.meshes_dir, name);
         const auto mres = hb::core::MeshLoader::load_from_file(path);
         if (!mres.ok) {
-            std::cerr << "[Warn] Could not load mesh '" << path << "': " << mres.error << "\n";
+            log_warn("Could not load mesh '" + path + "': " + mres.error);
             return;
         }
         std::string uerr;
         if (!renderer.upload_mesh_model(mres.model, dst, uerr)) {
-            std::cerr << "[Warn] Could not upload mesh '" << path << "': " << uerr << "\n";
+            log_warn("Could not upload mesh '" + path + "': " + uerr);
         }
     };
 
@@ -294,7 +398,7 @@ int main(int argc, char** argv) {
         return instances;
     };
 
-    // 6. Offscreen verification screenshot path
+    // 7. Offscreen verification screenshot path
     if (offscreen_mode) {
         hb::input::InputMapper mapper;
         for (int t = 0; t < opts.sim_ticks; ++t) {
@@ -335,7 +439,7 @@ int main(int argc, char** argv) {
                             ? renderer.save_framebuffer_bmp(opts.width, opts.height, opts.screenshot_path, err)
                             : renderer.save_framebuffer_png(opts.width, opts.height, opts.screenshot_path, err);
         if (!ok) {
-            std::cerr << "[Error] Screenshot failed: " << err << "\n";
+            log_error("Screenshot failed: " + err);
         } else {
             std::cout << "[Screenshot] Saved '" << opts.screenshot_path << "' ("
                       << opts.width << "x" << opts.height << ")\n"
@@ -357,7 +461,7 @@ int main(int argc, char** argv) {
         return ok ? 0 : 1;
     }
 
-    // 7. Interactive gameplay / debug loop
+    // 8. Interactive gameplay / debug loop
     hb::input::InputMapper input_mapper;
     SDL_Gamepad* active_gamepad = nullptr;
     int gp_count = 0;
@@ -369,6 +473,7 @@ int main(int argc, char** argv) {
     }
 
     bool running = true;
+    bool app_paused = false;
     bool use_free_cam = opts.use_free_camera;
     bool right_drag = false;
     float physics_accum = 0.0f;
@@ -377,23 +482,49 @@ int main(int argc, char** argv) {
 
     while (running) {
         const uint64_t now = SDL_GetPerformanceCounter();
-        const float frame_dt = static_cast<float>(static_cast<double>(now - last_ticks) / perf_freq);
+        const float frame_dt = std::clamp(
+            static_cast<float>(static_cast<double>(now - last_ticks) / perf_freq), 0.0f, 0.1f);
         last_ticks = now;
 
         input_mapper.begin_tick();
 
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
-            if (ev.type == SDL_EVENT_QUIT) {
+            if (ev.type == SDL_EVENT_QUIT || ev.type == SDL_EVENT_TERMINATING) {
                 running = false;
                 break;
             }
+            if (ev.type == SDL_EVENT_WILL_ENTER_BACKGROUND ||
+                ev.type == SDL_EVENT_DID_ENTER_BACKGROUND) {
+                app_paused = true;
+                input_mapper.reset_all();
+                continue;
+            }
+            if (ev.type == SDL_EVENT_WILL_ENTER_FOREGROUND ||
+                ev.type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+                app_paused = false;
+                last_ticks = SDL_GetPerformanceCounter();
+                physics_accum = 0.0f;
+                continue;
+            }
+            if (ev.type == SDL_EVENT_GAMEPAD_ADDED) {
+                if (active_gamepad == nullptr) {
+                    active_gamepad = SDL_OpenGamepad(ev.gdevice.which);
+                }
+                continue;
+            }
+            if (ev.type == SDL_EVENT_GAMEPAD_REMOVED) {
+                if (active_gamepad != nullptr &&
+                    SDL_GetGamepadID(active_gamepad) == ev.gdevice.which) {
+                    SDL_CloseGamepad(active_gamepad);
+                    active_gamepad = nullptr;
+                }
+                continue;
+            }
+
             if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
                 if (ev.key.scancode == SDL_SCANCODE_F1 || ev.key.scancode == SDL_SCANCODE_C) {
-                    use_free_cam = !use_free_cam;
-                    if (use_free_cam) {
-                        free_cam.look_at(follow_cam.eye(), follow_cam.target());
-                    }
+                    input_mapper.trigger_camera_toggle();
                     continue;
                 }
                 if (ev.key.scancode == SDL_SCANCODE_T) {
@@ -401,18 +532,63 @@ int main(int argc, char** argv) {
                     continue;
                 }
             }
-            if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev.button.button == SDL_BUTTON_RIGHT) {
-                right_drag = true;
-            } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_UP && ev.button.button == SDL_BUTTON_RIGHT) {
-                right_drag = false;
-            } else if (ev.type == SDL_EVENT_MOUSE_MOTION && use_free_cam && right_drag) {
-                free_cam.rotate(ev.motion.xrel, ev.motion.yrel);
+
+            if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN || ev.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                if (ev.button.which == SDL_TOUCH_MOUSEID) {
+                    continue;
+                }
+                if (ev.button.button == SDL_BUTTON_RIGHT) {
+                    right_drag = (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+                }
+            } else if (ev.type == SDL_EVENT_MOUSE_MOTION) {
+                if (ev.motion.which == SDL_TOUCH_MOUSEID) {
+                    continue;
+                }
+                if (use_free_cam && right_drag) {
+                    free_cam.rotate(ev.motion.xrel, ev.motion.yrel);
+                    continue;
+                }
+            }
+
+            const bool is_touch_event = (ev.type == SDL_EVENT_FINGER_DOWN ||
+                                         ev.type == SDL_EVENT_FINGER_MOTION ||
+                                         ev.type == SDL_EVENT_FINGER_UP ||
+                                         ev.type == SDL_EVENT_FINGER_CANCELED);
+            if (is_touch_event) {
+                const bool is_ctrl =
+                    input_mapper.is_touch_control_finger(static_cast<int64_t>(ev.tfinger.fingerID));
+                input_mapper.process_sdl_event(ev, right_drag);
+                if (use_free_cam && ev.type == SDL_EVENT_FINGER_MOTION && !is_ctrl) {
+                    free_cam.rotate(ev.tfinger.dx * 650.0f, ev.tfinger.dy * 650.0f);
+                }
                 continue;
             }
 
             if (!use_free_cam) {
                 input_mapper.process_sdl_event(ev, right_drag);
             }
+        }
+
+        if (!running) {
+            break;
+        }
+        if (app_paused) {
+            SDL_Delay(16);
+            continue;
+        }
+
+        input_mapper.poll_sdl_gamepad(active_gamepad);
+        const auto in_2d = input_mapper.sample();
+        if (in_2d.camera_toggle_pressed) {
+            use_free_cam = !use_free_cam;
+            if (use_free_cam) {
+                free_cam.look_at(follow_cam.eye(), follow_cam.target());
+            }
+        }
+        if (in_2d.respawn_pressed) {
+            hb::physics::BallPhysics::reset(ball, spawn_pos);
+            follow_cam.snap_to(ball.display_pos);
+            physics_accum = 0.0f;
         }
 
         if (use_free_cam) {
@@ -422,12 +598,6 @@ int main(int argc, char** argv) {
             const float up = (keys[SDL_SCANCODE_E] ? 1.0f : 0.0f) - (keys[SDL_SCANCODE_Q] ? 1.0f : 0.0f);
             free_cam.move(fwd, right, up, frame_dt, keys[SDL_SCANCODE_LSHIFT]);
         } else {
-            input_mapper.poll_sdl_gamepad(active_gamepad);
-            const auto in_2d = input_mapper.sample();
-            if (in_2d.respawn_pressed) {
-                hb::physics::BallPhysics::respawn_at_safespot(ball, collision_world);
-                follow_cam.snap_to(ball.display_pos);
-            }
             const auto wf = hb::input::InputMapper::project_to_world_force(
                 in_2d, follow_cam.right_vector(), follow_cam.forward_vector(), ball.up_dir());
 

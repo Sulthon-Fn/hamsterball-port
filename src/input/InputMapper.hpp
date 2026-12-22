@@ -2,6 +2,7 @@
 
 #include "math/MathTypes.hpp"
 
+#include <cstddef>
 #include <cstdint>
 
 #if defined(HAMSTERBALL_HAS_SDL3)
@@ -32,6 +33,7 @@ struct InputState2D {
     InputSourceKind source = InputSourceKind::None;
     bool pause_pressed = false;
     bool respawn_pressed = false;
+    bool camera_toggle_pressed = false;
 };
 
 struct InputConfig {
@@ -73,8 +75,13 @@ public:
     void feed_touch_down(int64_t finger_id, float norm_x, float norm_y);
     void feed_touch_motion(int64_t finger_id, float norm_x, float norm_y, float dx_norm, float dy_norm);
     void feed_touch_up(int64_t finger_id);
+    void feed_touch_cancel(int64_t finger_id);
     void trigger_pause() { pause_edge_ = true; }
     void trigger_respawn() { respawn_edge_ = true; }
+    void trigger_camera_toggle() { camera_toggle_edge_ = true; }
+
+    /** Returns true if finger_id started inside a top-corner HUD control zone (RESET/CAM). */
+    [[nodiscard]] bool is_touch_control_finger(int64_t finger_id) const;
 
 #if defined(HAMSTERBALL_HAS_SDL3)
     /** Consumes an SDL3 keyboard/mouse/touch/gamepad event. Returns true if handled. */
@@ -100,6 +107,19 @@ public:
     [[nodiscard]] float mouse_force_scale() const;
 
 private:
+    enum class TouchZone : uint8_t { Trackpad = 0, ResetCorner, CameraCorner };
+
+    struct TrackedFinger {
+        bool active = false;
+        int64_t id = -1;
+        float start_x = 0.0f;
+        float start_y = 0.0f;
+        float max_travel = 0.0f;
+        TouchZone zone = TouchZone::Trackpad;
+    };
+
+    static constexpr size_t kMaxTrackedFingers = 8;
+
     InputConfig config_{};
 
     // Keyboard directional latches
@@ -126,8 +146,13 @@ private:
     float touch_dx_ = 0.0f;
     float touch_dy_ = 0.0f;
 
+    TrackedFinger fingers_[kMaxTrackedFingers]{};
+    int gesture_max_fingers_ = 0;
+    bool gesture_any_drag_ = false;
+
     bool pause_edge_ = false;
     bool respawn_edge_ = false;
+    bool camera_toggle_edge_ = false;
 };
 
 }  // namespace hb::input
