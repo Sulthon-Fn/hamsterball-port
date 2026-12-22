@@ -57,6 +57,8 @@ add_library(hamsterball_core STATIC
     src/core/BinaryReader.hpp
     src/core/MeshWorldLoader.hpp
     src/core/MeshWorldLoader.cpp
+    src/core/MeshLoader.hpp
+    src/core/MeshLoader.cpp
     src/core/ObjExporter.hpp
     src/core/ObjExporter.cpp
 )
@@ -90,23 +92,24 @@ endfunction()
 hamsterball_apply_warnings(hamsterball_core)
 
 # ------------------------------------------------------------------------------
-# Headless CLI Tool: meshworld_inspect
+# Headless CLI Tools: meshworld_inspect & mesh_inspect
 # ------------------------------------------------------------------------------
 if(HAMSTERBALL_BUILD_CLI_TOOLS AND NOT ANDROID)
     add_executable(meshworld_inspect
         src/tools/meshworld_inspect.cpp
     )
-
-    target_link_libraries(meshworld_inspect
-        PRIVATE
-            hamsterball_core
-    )
-
+    target_link_libraries(meshworld_inspect PRIVATE hamsterball_core)
     hamsterball_apply_warnings(meshworld_inspect)
+
+    add_executable(mesh_inspect
+        src/tools/mesh_inspect.cpp
+    )
+    target_link_libraries(mesh_inspect PRIVATE hamsterball_core)
+    hamsterball_apply_warnings(mesh_inspect)
 endif()
 
 # ------------------------------------------------------------------------------
-# Unit Tests (CTest + Synthetic .MESHWORLD Binary Generator)
+# Unit Tests (CTest + Synthetic .MESHWORLD & .MESH Binary Generators)
 # ------------------------------------------------------------------------------
 if(HAMSTERBALL_BUILD_TESTS AND NOT ANDROID)
     enable_testing()
@@ -114,15 +117,16 @@ if(HAMSTERBALL_BUILD_TESTS AND NOT ANDROID)
     add_executable(test_meshworld
         tests/test_meshworld.cpp
     )
-
-    target_link_libraries(test_meshworld
-        PRIVATE
-            hamsterball_core
-    )
-
+    target_link_libraries(test_meshworld PRIVATE hamsterball_core)
     hamsterball_apply_warnings(test_meshworld)
-
     add_test(NAME meshworld_unit_tests COMMAND test_meshworld)
+
+    add_executable(test_mesh
+        tests/test_mesh.cpp
+    )
+    target_link_libraries(test_mesh PRIVATE hamsterball_core)
+    hamsterball_apply_warnings(test_mesh)
+    add_test(NAME mesh_unit_tests COMMAND test_mesh)
 endif()
 
 # ------------------------------------------------------------------------------

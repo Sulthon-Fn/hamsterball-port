@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/MeshLoader.hpp"
 #include "core/MeshWorldLoader.hpp"
 
 #include <string>
@@ -21,12 +22,16 @@ struct ObjExportResult {
 };
 
 /**
- * Exports a parsed MeshWorld to Wavefront OBJ (+ optional MTL) so level geometry,
- * normals, and UVs can be inspected visually in browser/Android/Blender OBJ viewers.
+ * Exports a parsed MeshWorld (.MESHWORLD) or MeshModel (.MESH) to Wavefront
+ * OBJ (+ optional MTL) for visual inspection in browser/Android/Blender viewers.
  */
 class ObjExporter {
 public:
     [[nodiscard]] static ObjExportResult export_to_file(const MeshWorld& world,
+                                                        const std::string& obj_path,
+                                                        const ObjExportOptions& options = {});
+
+    [[nodiscard]] static ObjExportResult export_to_file(const MeshModel& model,
                                                         const std::string& obj_path,
                                                         const ObjExportOptions& options = {});
 };

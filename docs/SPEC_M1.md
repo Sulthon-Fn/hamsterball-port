@@ -177,6 +177,8 @@ Hasil verifikasi terhadap `originals/installed/extracted/Textures/` (**245 file*
   - Sampling: `GL_REPEAT` pada S/T, `GL_LINEAR_MIPMAP_LINEAR` (min), `GL_LINEAR` (mag), `glGenerateMipmap`.
 
 ### 2.2 Model 3D Pendukung (`.MESH` di `Meshes/`)
+> Spesifikasi lengkap, audit winding, animasi frame-swap, dan inventaris seluruh 33 file `.MESH` tersedia di [`SPEC_MESH.md`](./SPEC_MESH.md).
+
 Dipakai untuk bola pemain (`Sphere.MESH`, `SphereBreak1/2.MESH`, `Sphere+Tar.MESH`), hamster (`Hamster-Waiting.MESH`, `Hamster-Trot1..3.MESH`), musuh/rintangan (`8Ball.MESH`, `Sawblade.MESH`, `Bell.MESH`, `Fanblades.MESH`, `Chomper.MESH`, `HammyJudge.MESH`, dll.).
 
 Diverifikasi langsung dari exporter resmi `reference/raptisoft-exporter/MeshExport/` (`MeshExport.cpp:231-263`, `NodeEnumerator.cpp:233-380`) dan lolos **33/33 file `.MESH` asli hingga exact-EOF (0 gagal)**:
